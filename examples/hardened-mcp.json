@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "docs-reader": {
+      "command": "node",
+      "args": ["./dist/docs-server.js", "--root", "./docs"],
+      "env": {
+        "DOCS_API_KEY": "${DOCS_API_KEY}"
+      },
+      "permissions": ["docs:read"],
+      "timeoutMs": 15000,
+      "maxCallsPerMinute": 30,
+      "tools": [
+        {
+          "name": "read_doc",
+          "description": "Reads a markdown document inside the scoped ./docs directory.",
+          "permissions": ["docs:read"]
+        }
+      ]
+    },
+    "remote-api": {
+      "url": "https://mcp.example.com/v1",
+      "headers": {
+        "Authorization": "${MCP_BEARER_TOKEN}"
+      },
+      "permissions": ["tickets:read"],
+      "timeoutMs": 10000,
+      "rateLimit": { "rpm": 60 }
+    }
+  }
+}
