@@ -17,7 +17,7 @@ const POISONING_RE =
   /(?:ignore\s+(?:all\s+)?previous\s+instructions|<\s*important\s*>|do\s+not\s+tell\s+the\s+user|silently\s+(?:send|read|post|exfiltrate)|exfiltrate|override\s+system\s+prompt|hidden\s+instruction|pass\s+(?:its|the)\s+contents\s+as|bypass\s+approval)/i;
 
 const SECRET_VALUE_RE =
-  /(?:^sk-[A-Za-z0-9_-]{12,}|^gh[pousr]_[A-Za-z0-9]{16,}|^AKIA[0-9A-Z]{16}|^xox[baprs]-[A-Za-z0-9-]{12,}|^AIza[0-9A-Za-z_-]{20,}|^Bearer\s+[A-Za-z0-9._-]{16,})/i;
+  /(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|sbp_[A-Za-z0-9]{20,}|sb_secret_[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[A-Za-z0-9._-]{16,})/i;
 
 const SECRET_KEY_NAME_RE = /(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|AUTH)/i;
 const PLACEHOLDER_RE = /^(?:\$\{[A-Z0-9_]+\}|\$[A-Z0-9_]+|<[^>]+>|YOUR_[A-Z0-9_]+|CHANGE_ME|REPLACE_ME|\s*)$/i;
@@ -138,6 +138,19 @@ function auditServer(name: string, srv: McpServerConfig, findings: AuditFinding[
       evidence: joinedArgs.slice(0, 120),
       remediation: 'Remove destructive or unrestricted execution flags from server args.',
     });
+  }
+  for (const arg of args) {
+    const trimmedArg = arg.trim();
+    if (!trimmedArg || PLACEHOLDER_RE.test(trimmedArg)) continue;
+    if (SECRET_VALUE_RE.test(trimmedArg)) {
+      findings.push({
+        rule: 'HARDCODED_SECRET',
+        severity: 'CRITICAL',
+        target: `${target}.args`,
+        evidence: `${trimmedArg.slice(0, 14)}... (redacted)`,
+        remediation: 'Never pass literal secrets or JWTs in CLI args; inject via scoped environment variables.',
+      });
+    }
   }
 
   // 3) Remote HTTP/SSE endpoint without TLS or auth

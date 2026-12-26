@@ -1,0 +1,40 @@
+name: MCP Shield Audit
+description: Deterministic offline security gate for MCP server configs and tool manifests with SARIF 2.1.0 export.
+inputs:
+  path:
+    description: Path to MCP config or tool manifest JSON file
+    required: true
+  fail-below:
+    description: Fail CI when security_score is below this threshold (0-100)
+    required: false
+    default: "80"
+  block-on-critical:
+    description: Fail CI with exit code 2 if any CRITICAL finding exists regardless of score
+    required: false
+    default: "true"
+  sarif-file:
+    description: Output SARIF 2.1.0 file path
+    required: false
+    default: "mcpshield.sarif"
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+    - name: Build mcpshield
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci && npm run build
+    - name: Run deterministic MCP audit
+      shell: bash
+      run: |
+        CRIT_FLAG=""
+        if [ "${{ inputs.block-on-critical }}" = "true" ]; then
+          CRIT_FLAG="--block-on-critical"
+        fi
+        node "${{ github.action_path }}/dist/cli.js" audit "${{ inputs.path }}" \
+          --fail-below "${{ inputs.fail-below }}" \
+          --sarif "${{ inputs.sarif-file }}" \
+          $CRIT_FLAG

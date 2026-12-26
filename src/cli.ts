@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
 import { auditMcpConfig } from './auditor.js';
-import { formatMarkdownReport } from './report.js';
+import { formatMarkdownReport, formatSarifReport } from './report.js';
 
 function printHelp(): void {
   console.log(`mcpshield — Offline MCP Security Auditor
 
 Usage:
-  mcpshield audit <config-or-tools.json> [--json] [--report out.md] [--fail-below <0-100>]`);
+  mcpshield audit <config-or-tools.json> [--json] [--report out.md] [--sarif out.sarif] [--fail-below <0-100>] [--block-on-critical]`);
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -25,13 +25,19 @@ export async function runCli(argv: string[]): Promise<number> {
   let filePath = '';
   let asJson = false;
   let reportPath = '';
+  let sarifPath = '';
   let failBelow: number | null = null;
+  let blockOnCritical = false;
 
   for (let i = 0; i < rest.length; i++) {
     const tok = rest[i]!;
     if (tok === '--json') asJson = true;
+    else if (tok === '--block-on-critical') blockOnCritical = true;
     else if (tok === '--report') {
       reportPath = rest[i + 1] ?? '';
+      i++;
+    } else if (tok === '--sarif') {
+      sarifPath = rest[i + 1] ?? '';
       i++;
     } else if (tok === '--fail-below') {
       const n = Number(rest[i + 1]);
@@ -67,6 +73,9 @@ export async function runCli(argv: string[]): Promise<number> {
   if (reportPath) {
     await writeFile(reportPath, formatMarkdownReport(filePath, summary), 'utf8');
   }
+  if (sarifPath) {
+    await writeFile(sarifPath, JSON.stringify(formatSarifReport(filePath, summary), null, 2) + '\n', 'utf8');
+  }
 
   if (asJson) {
     console.log(JSON.stringify(summary, null, 2));
@@ -79,6 +88,7 @@ export async function runCli(argv: string[]): Promise<number> {
     }
   }
 
+  if (blockOnCritical && summary.counts.CRITICAL > 0) return 2;
   if (failBelow !== null && summary.security_score < failBelow) return 2;
   return 0;
 }

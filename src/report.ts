@@ -25,3 +25,41 @@ export function formatMarkdownReport(sourcePath: string, summary: AuditSummary):
   }
   return lines.join('\n');
 }
+
+export function formatSarifReport(sourcePath: string, summary: AuditSummary): Record<string, unknown> {
+  const levelMap: Record<string, string> = {
+    CRITICAL: 'error',
+    HIGH: 'error',
+    MEDIUM: 'warning',
+  };
+  return {
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    version: '2.1.0',
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: 'mcp-shield-audit',
+            version: '0.2.0',
+            informationUri: 'https://github.com/andres89018-hash/mcp-shield-audit',
+          },
+        },
+        results: summary.findings.map((f) => ({
+          ruleId: f.rule,
+          level: levelMap[f.severity] ?? 'warning',
+          message: {
+            text: `[${f.severity}] ${f.target}: ${f.evidence}. Remediation: ${f.remediation}`,
+          },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: sourcePath.replace(/\\/g, '/') },
+                region: { startLine: 1 },
+              },
+            },
+          ],
+        })),
+      },
+    ],
+  };
+}

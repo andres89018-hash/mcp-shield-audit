@@ -121,3 +121,40 @@ test('CLI --report writes Markdown report and --fail-below returns exit code 2',
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('detects hardcoded secrets, Supabase tokens and JWTs inside server args', () => {
+  const res = auditMcpConfig({
+    mcpServers: {
+      leaky: {
+        command: 'node',
+        args: ['server.js', '--token=sbp_1234567890abcdefghij1234', '--jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc1234567890'],
+        timeoutMs: 5000,
+        maxCallsPerMinute: 30,
+      },
+    },
+  });
+  const argSecrets = res.findings.filter((f) => f.rule === 'HARDCODED_SECRET' && f.target.endsWith('.args'));
+  assert.equal(argSecrets.length, 2);
+});
+
+test('CLI --sarif writes SARIF 2.1.0 and --block-on-critical exits 2 even if score >= fail-below', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcpshield-sarif-'));
+  const sarifFile = join(dir, 'out.sarif');
+  try {
+    const code = await runCli([
+      'audit',
+      'examples/vulnerable-mcp.json',
+      '--sarif',
+      sarifFile,
+      '--fail-below',
+      '0',
+      '--block-on-critical',
+    ]);
+    assert.equal(code, 2);
+    const sarif = JSON.parse(await readFile(sarifFile, 'utf8'));
+    assert.equal(sarif.version, '2.1.0');
+    assert.ok(sarif.runs[0].results.length > 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
