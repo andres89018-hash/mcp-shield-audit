@@ -563,3 +563,22 @@ test('36. hardened example has no TOXIC_AGENT_FLOW', async () => {
   const cfg = JSON.parse(await readFile(HARD_PATH, 'utf8'));
   assert.ok(!auditMcpConfig(cfg).findings.some((f) => f.rule === 'TOXIC_AGENT_FLOW'));
 });
+
+test('run.mjs --version prints 2.2.0', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const out = execFileSync(process.execPath, [new URL('../run.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), '--version'], { encoding: 'utf8' });
+  assert.equal(out.trim(), '2.2.0');
+});
+
+test('SKILL.md and plugin.json are valid', async () => {
+  const root = new URL('../', import.meta.url);
+  for (const p of ['SKILL.md', 'skills/mcpshield/SKILL.md', '.agents/skills/mcpshield/SKILL.md']) {
+    const s = await readFile(new URL(p, root), 'utf8');
+    assert.match(s, /^---\r?\nname: mcpshield\r?\ndescription: ".*12 rules.*"\r?\n---/s);
+  }
+  const plugin = JSON.parse(await readFile(new URL('.claude-plugin/plugin.json', root), 'utf8'));
+  assert.equal(plugin.name, 'mcp-shield-audit');
+  assert.equal(plugin.version, '2.2.0');
+  assert.equal(plugin.skills, './skills');
+  assert.deepEqual(plugin.network, { hosts: [] });
+});

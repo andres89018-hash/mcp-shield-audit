@@ -1,0 +1,10 @@
+---
+description: Audit MCP configs with mcpshield when editing or adding MCP servers
+globs: ["**/mcp.json", "**/mcp_config.json", "**/.cursor/mcp.json", "**/.vscode/mcp.json"]
+alwaysApply: false
+---
+Whenever you edit `mcp.json` or `mcp_config.json`, or add an MCP server, follow `SKILL.md` and run:
+
+- `node run.mjs audit <file> --block-on-critical`
+- `node run.mjs lock <file>` / `node run.mjs verify-lock <file> --lock mcp-shield.lock.json`
+- `node run.mjs harden <file> --out hardened.json` if CRITICAL findings appear.
