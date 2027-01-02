@@ -1,13 +1,35 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
 import { auditMcpConfig } from './auditor.js';
-import { formatMarkdownReport, formatSarifReport } from './report.js';
+import { discoverMcpConfigs } from './discover.js';
+import { formatHardenChangelog, hardenMcpConfig } from './harden.js';
+import { formatDiscoveryMarkdown, formatMarkdownReport, formatSarifReport } from './report.js';
 
 function printHelp(): void {
-  console.log(`mcpshield — Offline MCP Security Auditor
+  console.log(`mcpshield v2.0.0 — Offline MCP Security Auditor, Auto-Discoverer & Hardener
 
 Usage:
-  mcpshield audit <config-or-tools.json> [--json] [--report out.md] [--sarif out.sarif] [--fail-below <0-100>] [--block-on-critical]`);
+  mcpshield audit <config-or-tools.json> [--json] [--report out.md] [--sarif out.sarif] [--fail-below <0-100>] [--block-on-critical]
+  mcpshield discover [--home <dir>] [--cwd <dir>] [--path <file>...] [--json] [--report out.md] [--fail-below <0-100>] [--block-on-critical]
+  mcpshield harden <config.json> [--out hardened.json] [--env-out .env.example] [--dry-run] [--json]`);
+}
+
+function extractEnvTemplate(hardenedConfig: unknown): string {
+  const placeholders = new Set<string>();
+  const raw = JSON.stringify(hardenedConfig ?? {});
+  const re = /\$\{([A-Z0-9_]+)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m[1]) placeholders.add(m[1]);
+  }
+  if (placeholders.size === 0) {
+    return '# No secret placeholders required.\n';
+  }
+  const lines = ['# MCP Shield generated environment template', ''];
+  for (const key of [...placeholders].sort()) {
+    lines.push(`${key}=`);
+  }
+  return lines.join('\n') + '\n';
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -16,6 +38,126 @@ export async function runCli(argv: string[]): Promise<number> {
     printHelp();
     return 0;
   }
+  if (sub === '--version' || sub === '-v') {
+    console.log('2.0.0');
+    return 0;
+  }
+
+  if (sub === 'discover') {
+    let homeDir: string | undefined;
+    let cwd: string | undefined;
+    const customPaths: string[] = [];
+    let asJson = false;
+    let reportPath = '';
+    let failBelow: number | null = null;
+    let blockOnCritical = false;
+
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i]!;
+      if (tok === '--json') asJson = true;
+      else if (tok === '--block-on-critical') blockOnCritical = true;
+      else if (tok === '--home') {
+        homeDir = rest[++i];
+      } else if (tok === '--cwd') {
+        cwd = rest[++i];
+      } else if (tok === '--path') {
+        const p = rest[++i];
+        if (p) customPaths.push(p);
+      } else if (tok === '--report') {
+        reportPath = rest[++i] ?? '';
+      } else if (tok === '--fail-below') {
+        const n = Number(rest[++i]);
+        if (!Number.isFinite(n) || n < 0 || n > 100) {
+          console.error('Invalid --fail-below value (expected 0-100).');
+          return 1;
+        }
+        failBelow = n;
+      } else {
+        console.error(`Unknown argument: ${tok}`);
+        return 1;
+      }
+    }
+
+    const report = await discoverMcpConfigs({
+      homeDir,
+      cwd,
+      paths: customPaths.length > 0 ? customPaths : undefined,
+    });
+
+    if (reportPath) {
+      await writeFile(reportPath, formatDiscoveryMarkdown(report), 'utf8');
+    }
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `DISCOVERED: ${report.configs_found}/${report.scanned_candidates} configs | SERVERS=${report.total_servers} TOOLS=${report.total_tools} | SCORE=${report.aggregate_score}/100 (${report.aggregate_grade})`,
+      );
+      for (const entry of report.entries.filter((e) => e.exists)) {
+        if (entry.parseError) {
+          console.log(`  [ERROR] ${entry.client} (${entry.path}): ${entry.parseError}`);
+        } else if (entry.summary) {
+          console.log(
+            `  [${entry.summary.grade}] ${entry.client} (${entry.path}) -> ${entry.summary.security_score}/100 (${entry.summary.findings.length} findings)`,
+          );
+        }
+      }
+    }
+
+    if (blockOnCritical && report.counts.CRITICAL > 0) return 2;
+    if (failBelow !== null && report.aggregate_score < failBelow) return 2;
+    return 0;
+  }
+
+  if (sub === 'harden') {
+    let filePath = '';
+    let outPath = '';
+    let envOutPath = '';
+    let dryRun = false;
+    let asJson = false;
+
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i]!;
+      if (tok === '--dry-run') dryRun = true;
+      else if (tok === '--json') asJson = true;
+      else if (tok === '--out') outPath = rest[++i] ?? '';
+      else if (tok === '--env-out') envOutPath = rest[++i] ?? '';
+      else if (!tok.startsWith('--') && !filePath) filePath = tok;
+      else {
+        console.error(`Unknown argument: ${tok}`);
+        return 1;
+      }
+    }
+
+    if (!filePath) {
+      printHelp();
+      return 1;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(filePath, 'utf8')) as unknown;
+    } catch (err) {
+      console.error(`Failed to parse ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+
+    const result = hardenMcpConfig(parsed);
+    if (!dryRun && outPath) {
+      await writeFile(outPath, JSON.stringify(result.hardenedConfig, null, 2) + '\n', 'utf8');
+    }
+    if (!dryRun && envOutPath) {
+      await writeFile(envOutPath, extractEnvTemplate(result.hardenedConfig), 'utf8');
+    }
+
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(formatHardenChangelog(filePath, result, { outPath: outPath || undefined, dryRun }));
+    }
+    return 0;
+  }
+
   if (sub !== 'audit') {
     console.error(`Unknown subcommand: ${sub}`);
     printHelp();
@@ -97,7 +239,9 @@ const isDirect =
   process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop() ?? '');
 if (isDirect) {
   runCli(process.argv.slice(2))
-    .then((c) => { process.exitCode = c; })
+    .then((c) => {
+      process.exitCode = c;
+    })
     .catch((err) => {
       console.error(err instanceof Error ? err.message : String(err));
       process.exitCode = 1;

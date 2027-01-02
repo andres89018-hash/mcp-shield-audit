@@ -1,4 +1,4 @@
-import type { AuditSummary } from './types.js';
+import type { AuditSummary, DiscoveryReport } from './types.js';
 
 export function formatMarkdownReport(sourcePath: string, summary: AuditSummary): string {
   const lines = [
@@ -26,6 +26,28 @@ export function formatMarkdownReport(sourcePath: string, summary: AuditSummary):
   return lines.join('\n');
 }
 
+export function formatDiscoveryMarkdown(report: DiscoveryReport): string {
+  const lines = [
+    '# MCP Shield Local Discovery Report',
+    '',
+    `- **Configs Found:** ${report.configs_found} / ${report.scanned_candidates} candidates`,
+    `- **Total Surface:** ${report.total_servers} servers, ${report.total_tools} tools`,
+    `- **Aggregate Score:** \`${report.aggregate_score}/100\` (Grade **${report.aggregate_grade}**)`,
+    `- **Aggregate Findings:** CRITICAL=${report.counts.CRITICAL}, HIGH=${report.counts.HIGH}, MEDIUM=${report.counts.MEDIUM}`,
+    '',
+    '| Client | Path | Grade | Score | Findings |',
+    '|---|---|---|---:|---:|',
+  ];
+
+  for (const e of report.entries.filter((x) => x.exists)) {
+    const grade = e.parseError ? 'ERROR' : (e.summary?.grade ?? 'N/A');
+    const score = e.parseError ? 0 : (e.summary?.security_score ?? 100);
+    const count = e.parseError ? 1 : (e.summary?.findings.length ?? 0);
+    lines.push(`| ${e.client} | \`${e.path}\` | **${grade}** | ${score} | ${count} |`);
+  }
+  return lines.join('\n') + '\n';
+}
+
 export function formatSarifReport(sourcePath: string, summary: AuditSummary): Record<string, unknown> {
   const levelMap: Record<string, string> = {
     CRITICAL: 'error',
@@ -40,7 +62,7 @@ export function formatSarifReport(sourcePath: string, summary: AuditSummary): Re
         tool: {
           driver: {
             name: 'mcp-shield-audit',
-            version: '0.2.0',
+            version: '2.0.0',
             informationUri: 'https://github.com/andres89018-hash/mcp-shield-audit',
           },
         },

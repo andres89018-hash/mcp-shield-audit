@@ -1,7 +1,7 @@
 {
   "name": "mcp-shield-audit",
-  "version": "0.1.0",
-  "description": "Zero-dependency TypeScript CLI to audit MCP server configs and tool manifests for tool poisoning, hardcoded secrets, and unsafe permissions.",
+  "version": "2.0.0",
+  "description": "Zero-dependency TypeScript CLI to audit, auto-discover, and harden MCP server configs and tool manifests against tool poisoning, Unicode steganography, hardcoded secrets, and unsafe execution.",
   "license": "Apache-2.0",
   "author": "Andrés Valero",
   "type": "module",

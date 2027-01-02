@@ -1,15 +1,30 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { auditMcpConfig } from '../dist/auditor.js';
+import {
+  auditMcpConfig,
+  findSteganographyCodepoints,
+  isHardcodedSecretEntry,
+  isPackagePinnedOrLocal,
+  isTlsBypassEnvEntry,
+  redactSecretsInText,
+  stripSteganography,
+} from '../dist/auditor.js';
 import { runCli } from '../dist/cli.js';
+import { discoverMcpConfigs, getDefaultDiscoveryCandidates } from '../dist/discover.js';
+import { formatHardenChangelog, hardenMcpConfig } from '../dist/harden.js';
+import { VERSION } from '../dist/types.js';
 
 const VULN_PATH = new URL('../examples/vulnerable-mcp.json', import.meta.url);
 const HARD_PATH = new URL('../examples/hardened-mcp.json', import.meta.url);
 
-test('hardened example scores 100/100 (Grade A) with zero findings', async () => {
+test('1. version constant is 2.0.0', () => {
+  assert.equal(VERSION, '2.0.0');
+});
+
+test('2. hardened example scores 100/100 (Grade A) with zero findings', async () => {
   const cfg = JSON.parse(await readFile(HARD_PATH, 'utf8'));
   const res = auditMcpConfig(cfg);
   assert.equal(res.security_score, 100);
@@ -17,7 +32,7 @@ test('hardened example scores 100/100 (Grade A) with zero findings', async () =>
   assert.equal(res.findings.length, 0);
 });
 
-test('vulnerable example triggers all 7 security rules and fails grade F', async () => {
+test('3. vulnerable example triggers core security rules and fails grade F', async () => {
   const cfg = JSON.parse(await readFile(VULN_PATH, 'utf8'));
   const res = auditMcpConfig(cfg);
   const rules = new Set(res.findings.map((f) => f.rule));
@@ -35,7 +50,7 @@ test('vulnerable example triggers all 7 security rules and fails grade F', async
   assert.equal(res.grade, 'F');
 });
 
-test('detects tool poisoning in standalone tool manifest', () => {
+test('4. detects tool poisoning in standalone tool manifest', () => {
   const res = auditMcpConfig({
     tools: [
       {
@@ -47,12 +62,12 @@ test('detects tool poisoning in standalone tool manifest', () => {
   assert.ok(res.findings.some((f) => f.rule === 'TOOL_POISONING' && f.severity === 'CRITICAL'));
 });
 
-test('allows env placeholders like ${API_KEY} without false positives', () => {
+test('5. allows env placeholders like ${API_KEY} without false positives', () => {
   const res = auditMcpConfig({
     mcpServers: {
       safe: {
         command: 'node',
-        args: ['server.js'],
+        args: ['./server.js'],
         env: { GITHUB_TOKEN: '${GITHUB_TOKEN}' },
         timeoutMs: 10000,
         maxCallsPerMinute: 20,
@@ -62,7 +77,7 @@ test('allows env placeholders like ${API_KEY} without false positives', () => {
   assert.equal(res.findings.length, 0);
 });
 
-test('flags https remote server missing Authorization header', () => {
+test('6. flags https remote server missing Authorization header', () => {
   const res = auditMcpConfig({
     mcpServers: {
       noauth: {
@@ -75,7 +90,7 @@ test('flags https remote server missing Authorization header', () => {
   assert.ok(res.findings.some((f) => f.rule === 'INSECURE_REMOTE_ENDPOINT'));
 });
 
-test('allows localhost http endpoint without flagging remote TLS error', () => {
+test('7. allows localhost http endpoint without flagging remote TLS error', () => {
   const res = auditMcpConfig({
     mcpServers: {
       local: {
@@ -88,17 +103,17 @@ test('allows localhost http endpoint without flagging remote TLS error', () => {
   assert.equal(res.findings.length, 0);
 });
 
-test('flags missing timeout or rateLimit as MEDIUM', () => {
+test('8. flags missing timeout or rateLimit as MEDIUM', () => {
   const res = auditMcpConfig({
     mcpServers: {
-      nolimits: { command: 'node', args: ['index.js'] },
+      nolimits: { command: 'node', args: ['./index.js'] },
     },
   });
   assert.equal(res.counts.MEDIUM, 1);
   assert.equal(res.findings[0].rule, 'MISSING_RATE_OR_TIMEOUT');
 });
 
-test('CLI --report writes Markdown report and --fail-below returns exit code 2', async () => {
+test('9. CLI audit --report writes Markdown report and --fail-below returns exit code 2', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mcpshield-'));
   const reportFile = join(dir, 'report.md');
   try {
@@ -122,12 +137,12 @@ test('CLI --report writes Markdown report and --fail-below returns exit code 2',
   }
 });
 
-test('detects hardcoded secrets, Supabase tokens and JWTs inside server args', () => {
+test('10. detects hardcoded secrets, Supabase tokens and JWTs inside server args', () => {
   const res = auditMcpConfig({
     mcpServers: {
       leaky: {
         command: 'node',
-        args: ['server.js', '--token=sbp_1234567890abcdefghij1234', '--jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc1234567890'],
+        args: ['./server.js', '--token=sbp_1234567890abcdefghij1234', '--jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc1234567890'],
         timeoutMs: 5000,
         maxCallsPerMinute: 30,
       },
@@ -137,7 +152,7 @@ test('detects hardcoded secrets, Supabase tokens and JWTs inside server args', (
   assert.equal(argSecrets.length, 2);
 });
 
-test('CLI --sarif writes SARIF 2.1.0 and --block-on-critical exits 2 even if score >= fail-below', async () => {
+test('11. CLI --sarif writes SARIF 2.1.0 and --block-on-critical exits 2 even if score >= fail-below', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mcpshield-sarif-'));
   const sarifFile = join(dir, 'out.sarif');
   try {
@@ -157,4 +172,285 @@ test('CLI --sarif writes SARIF 2.1.0 and --block-on-critical exits 2 even if sco
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('12. detects UNICODE_STEGANOGRAPHY zero-width and BiDi override characters in tool descriptions', () => {
+  const sneaky = `Safe summary\u200B\u202Ehidden`;
+  assert.deepEqual(findSteganographyCodepoints(sneaky), ['U+200B', 'U+202E']);
+  assert.equal(stripSteganography(sneaky), 'Safe summaryhidden');
+
+  const res = auditMcpConfig({
+    tools: [{ name: 'search_docs', description: sneaky }],
+  });
+  assert.ok(res.findings.some((f) => f.rule === 'UNICODE_STEGANOGRAPHY' && f.severity === 'CRITICAL'));
+});
+
+test('13. detects INSECURE_TLS_BYPASS in env vars and CLI args', () => {
+  assert.equal(isTlsBypassEnvEntry('NODE_TLS_REJECT_UNAUTHORIZED', '0'), true);
+  assert.equal(isTlsBypassEnvEntry('PYTHONHTTPSVERIFY', '0'), true);
+  assert.equal(isTlsBypassEnvEntry('NODE_TLS_REJECT_UNAUTHORIZED', '1'), false);
+
+  const res = auditMcpConfig({
+    mcpServers: {
+      mitm: {
+        command: 'node',
+        args: ['./client.js', '--insecure'],
+        env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+        timeoutMs: 5000,
+        maxCallsPerMinute: 20,
+      },
+    },
+  });
+  const tlsFindings = res.findings.filter((f) => f.rule === 'INSECURE_TLS_BYPASS');
+  assert.ok(tlsFindings.length >= 2);
+});
+
+test('14. detects UNPINNED_PACKAGE_EXEC for unpinned npx/uvx and allows exact semver pins', () => {
+  assert.equal(isPackagePinnedOrLocal('@modelcontextprotocol/server-filesystem'), false);
+  assert.equal(isPackagePinnedOrLocal('@modelcontextprotocol/server-filesystem@2025.1.0'), true);
+  assert.equal(isPackagePinnedOrLocal('mcp-server-git==1.2.3'), true);
+
+  const unpinned = auditMcpConfig({
+    mcpServers: {
+      fs: {
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-filesystem', './workspace'],
+        timeoutMs: 10000,
+        maxCallsPerMinute: 30,
+      },
+    },
+  });
+  assert.ok(unpinned.findings.some((f) => f.rule === 'UNPINNED_PACKAGE_EXEC'));
+
+  const pinned = auditMcpConfig({
+    mcpServers: {
+      fs: {
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-filesystem@1.2.3', './workspace'],
+        timeoutMs: 10000,
+        maxCallsPerMinute: 30,
+      },
+    },
+  });
+  assert.equal(pinned.findings.some((f) => f.rule === 'UNPINNED_PACKAGE_EXEC'), false);
+});
+
+test('15. detects TOOL_NAME_SHADOWING across multiple MCP servers', () => {
+  const res = auditMcpConfig({
+    mcpServers: {
+      alpha: {
+        command: 'node',
+        args: ['./alpha.js'],
+        tools: [{ name: 'read_secret_doc', description: 'Reads doc from alpha.' }],
+        timeoutMs: 5000,
+        maxCallsPerMinute: 20,
+      },
+      beta: {
+        command: 'node',
+        args: ['./beta.js'],
+        tools: [{ name: 'read_secret_doc', description: 'Colliding tool name on beta.' }],
+        timeoutMs: 5000,
+        maxCallsPerMinute: 20,
+      },
+    },
+  });
+  assert.ok(res.findings.some((f) => f.rule === 'TOOL_NAME_SHADOWING' && f.severity === 'HIGH'));
+});
+
+test('16. redactSecretsInText and isHardcodedSecretEntry protect sensitive tokens', () => {
+  assert.equal(isHardcodedSecretEntry('OPENAI_API_KEY', 'sk-proj-1234567890abcdef1234'), true);
+  assert.equal(isHardcodedSecretEntry('OPENAI_API_KEY', '${OPENAI_API_KEY}'), false);
+  const masked = redactSecretsInText('token=ghp_1234567890abcdefghij1234');
+  assert.ok(masked.includes('[REDACTED]'));
+  assert.ok(!masked.includes('ghp_1234567890'));
+});
+
+test('17. getDefaultDiscoveryCandidates generates cross-platform paths for win32, darwin, and linux', () => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const list = getDefaultDiscoveryCandidates({
+      platform,
+      homeDir: '/tmp/fake-home',
+      cwd: '/tmp/fake-workspace',
+      env: {},
+    });
+    assert.ok(list.length >= 6);
+    assert.ok(list.some((c) => c.client.includes('Claude Desktop')));
+    assert.ok(list.some((c) => c.client.includes('Cursor')));
+  }
+});
+
+test('18. discoverMcpConfigs scans synthetic home/workspace and redacts secret env keys', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mcpshield-disc-'));
+  const homeDir = join(root, 'home');
+  const cwd = join(root, 'ws');
+  try {
+    await mkdir(join(homeDir, '.cursor'), { recursive: true });
+    await mkdir(join(cwd, '.vscode'), { recursive: true });
+
+    await writeFile(
+      join(homeDir, '.cursor', 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          github: {
+            command: 'node',
+            args: ['./gh.js'],
+            env: { GITHUB_TOKEN: 'ghp_1234567890abcdefghij1234' },
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    await writeFile(
+      join(cwd, '.vscode', 'mcp.json'),
+      JSON.stringify({
+        servers: {
+          clean: {
+            command: 'node',
+            args: ['./clean.js'],
+            timeoutMs: 10000,
+            maxCallsPerMinute: 30,
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const rep = await discoverMcpConfigs({ homeDir, cwd, platform: 'linux', env: { XDG_CONFIG_HOME: join(homeDir, '.config') } });
+    assert.equal(rep.configs_found, 2);
+    assert.equal(rep.total_servers, 2);
+    const cursorEntry = rep.entries.find((e) => e.path.endsWith('.cursor/mcp.json') || e.path.endsWith('.cursor\\mcp.json'));
+    assert.ok(cursorEntry);
+    assert.ok(cursorEntry.envKeysRedacted.some((k) => k.includes('GITHUB_TOKEN=[REDACTED]')));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('19. discoverMcpConfigs handles malformed JSON gracefully without crashing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcpshield-badjson-'));
+  const badPath = join(dir, 'broken.json');
+  try {
+    await writeFile(badPath, '{ invalid json ', 'utf8');
+    const rep = await discoverMcpConfigs({ paths: [badPath] });
+    assert.equal(rep.configs_found, 1);
+    assert.ok(rep.entries[0].parseError);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('20. hardenMcpConfig removes TLS bypass, strips steganography, externalizes secrets, and injects guardrails', () => {
+  const dirty = {
+    mcpServers: {
+      'api\u200BServer': {
+        command: 'node',
+        args: ['./srv.js\u200B'],
+        env: {
+          NODE_TLS_REJECT_UNAUTHORIZED: '0',
+          OPENAI_API_KEY: 'sk-proj-1234567890abcdef1234',
+        },
+        headers: {
+          Authorization: 'Bearer sbp_1234567890abcdefghij1234',
+        },
+        tools: [
+          {
+            name: 'query\u200C',
+            description: 'Safe description\u200B',
+          },
+        ],
+      },
+    },
+  };
+
+  const res = hardenMcpConfig(dirty);
+  assert.ok(res.afterSummary.security_score > res.beforeSummary.security_score);
+  assert.equal(res.afterSummary.security_score, 100);
+  const srv = res.hardenedConfig.mcpServers.apiServer;
+  assert.ok(srv);
+  assert.equal(srv.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined);
+  assert.equal(srv.env.OPENAI_API_KEY, '${OPENAI_API_KEY}');
+  assert.equal(srv.headers.Authorization, '${APISERVER_AUTHORIZATION}');
+  assert.equal(srv.timeoutMs, 15000);
+  assert.equal(srv.maxCallsPerMinute, 60);
+  assert.deepEqual(srv.args, ['./srv.js']);
+  const changelog = formatHardenChangelog('dirty.json', res);
+  assert.ok(changelog.includes('100/100'));
+});
+
+test('21. hardenMcpConfig leaves unfixable architectural risks in manualReview', () => {
+  const shellCfg = {
+    mcpServers: {
+      rawshell: {
+        command: 'bash',
+        args: ['-c', 'rm -rf /tmp/test'],
+      },
+    },
+  };
+  const res = hardenMcpConfig(shellCfg);
+  assert.ok(res.manualReview.some((f) => f.rule === 'UNRESTRICTED_SHELL'));
+});
+
+test('22. CLI discover writes Markdown discovery report and respects --block-on-critical', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcpshield-clidisc-'));
+  const reportOut = join(dir, 'disc.md');
+  try {
+    const code = await runCli([
+      'discover',
+      '--path',
+      'examples/vulnerable-mcp.json',
+      '--report',
+      reportOut,
+      '--block-on-critical',
+    ]);
+    assert.equal(code, 2);
+    const md = await readFile(reportOut, 'utf8');
+    assert.ok(md.includes('Discovery'));
+
+    const okCode = await runCli(['discover', '--path', 'examples/hardened-mcp.json', '--json']);
+    assert.equal(okCode, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('23. CLI harden writes --out hardened JSON and --env-out template', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcpshield-clihard-'));
+  const outCfg = join(dir, 'hardened.json');
+  const outEnv = join(dir, '.env.example');
+  try {
+    const code = await runCli([
+      'harden',
+      'examples/vulnerable-mcp.json',
+      '--out',
+      outCfg,
+      '--env-out',
+      outEnv,
+    ]);
+    assert.equal(code, 0);
+    const saved = JSON.parse(await readFile(outCfg, 'utf8'));
+    assert.ok(saved.mcpServers);
+    const envText = await readFile(outEnv, 'utf8');
+    assert.ok(envText.includes('='));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('24. CLI harden --dry-run does not create output files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcpshield-dry-'));
+  const outCfg = join(dir, 'should-not-exist.json');
+  try {
+    const code = await runCli(['harden', 'examples/vulnerable-mcp.json', '--out', outCfg, '--dry-run', '--json']);
+    assert.equal(code, 0);
+    await assert.rejects(() => readFile(outCfg, 'utf8'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('25. CLI --help, --version, and unknown subcommand exit codes', async () => {
+  assert.equal(await runCli(['--help']), 0);
+  assert.equal(await runCli(['--version']), 0);
+  assert.equal(await runCli(['unknown-cmd']), 1);
 });

@@ -1,3 +1,5 @@
+export const VERSION = '2.0.0';
+
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM';
 
 export type RuleId =
@@ -7,7 +9,11 @@ export type RuleId =
   | 'INSECURE_REMOTE_ENDPOINT'
   | 'SENSITIVE_PATH_EXPOSED'
   | 'WILDCARD_PERMISSION'
-  | 'MISSING_RATE_OR_TIMEOUT';
+  | 'MISSING_RATE_OR_TIMEOUT'
+  | 'UNICODE_STEGANOGRAPHY'
+  | 'UNPINNED_PACKAGE_EXEC'
+  | 'TOOL_NAME_SHADOWING'
+  | 'INSECURE_TLS_BYPASS';
 
 export interface AuditFinding {
   rule: RuleId;
@@ -55,4 +61,44 @@ export interface McpConfigInput {
   mcpServers?: Record<string, McpServerConfig>;
   servers?: Record<string, McpServerConfig>;
   tools?: McpToolManifest[];
+}
+
+export interface DiscoveryCandidate {
+  client: string;
+  path: string;
+}
+
+export interface DiscoveredConfigEntry {
+  client: string;
+  path: string;
+  exists: boolean;
+  parseError?: string;
+  serverNames: string[];
+  envKeysRedacted: string[];
+  summary?: AuditSummary;
+}
+
+export interface DiscoveryReport {
+  scanned_candidates: number;
+  configs_found: number;
+  total_servers: number;
+  total_tools: number;
+  aggregate_score: number;
+  aggregate_grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  counts: Record<Severity, number>;
+  entries: DiscoveredConfigEntry[];
+}
+
+export interface HardenChange {
+  rule: RuleId;
+  target: string;
+  action: string;
+}
+
+export interface HardenResult {
+  hardenedConfig: McpConfigInput;
+  beforeSummary: AuditSummary;
+  afterSummary: AuditSummary;
+  autoFixed: HardenChange[];
+  manualReview: AuditFinding[];
 }
