@@ -14,14 +14,15 @@ import {
 } from '../dist/auditor.js';
 import { runCli } from '../dist/cli.js';
 import { discoverMcpConfigs, getDefaultDiscoveryCandidates } from '../dist/discover.js';
+import { createMcpLockfile, verifyMcpLockfile } from '../dist/lockfile.js';
 import { formatHardenChangelog, hardenMcpConfig } from '../dist/harden.js';
 import { VERSION } from '../dist/types.js';
 
 const VULN_PATH = new URL('../examples/vulnerable-mcp.json', import.meta.url);
 const HARD_PATH = new URL('../examples/hardened-mcp.json', import.meta.url);
 
-test('1. version constant is 2.0.0', () => {
-  assert.equal(VERSION, '2.0.0');
+test('1. version constant is 2.2.0', () => {
+  assert.equal(VERSION, '2.2.0');
 });
 
 test('2. hardened example scores 100/100 (Grade A) with zero findings', async () => {
@@ -453,4 +454,112 @@ test('25. CLI --help, --version, and unknown subcommand exit codes', async () =>
   assert.equal(await runCli(['--help']), 0);
   assert.equal(await runCli(['--version']), 0);
   assert.equal(await runCli(['unknown-cmd']), 1);
+});
+
+const LOCK_BASE = {
+  mcpServers: {
+    docs: {
+      command: 'node',
+      args: ['./docs.js'],
+      permissions: ['docs:read'],
+      tools: [{ name: 'read_doc', description: 'Reads docs.', permissions: ['docs:read'] }],
+    },
+  },
+};
+const clone = (o) => JSON.parse(JSON.stringify(o));
+async function lockEnv(mutate) {
+  const dir = await mkdtemp(join(tmpdir(), 'mcpshield-lock-'));
+  const cfgP = join(dir, 'c.json');
+  const lockP = join(dir, 'l.json');
+  await writeFile(cfgP, JSON.stringify(LOCK_BASE));
+  assert.equal(await runCli(['lock', cfgP, '--out', lockP]), 0);
+  const changed = clone(LOCK_BASE);
+  mutate?.(changed);
+  await writeFile(cfgP, JSON.stringify(changed));
+  const code = await runCli(['verify-lock', cfgP, '--lock', lockP, '--json']);
+  await rm(dir, { recursive: true, force: true });
+  return code;
+}
+
+test('26. lockfile is deterministic with schemaVersion 2.2.0 and 64-hex hashes', () => {
+  const a = createMcpLockfile(LOCK_BASE);
+  const b = createMcpLockfile(clone(LOCK_BASE));
+  assert.equal(a.schemaVersion, '2.2.0');
+  assert.equal(a.configSha256, b.configSha256);
+  assert.match(a.configSha256, /^[0-9a-f]{64}$/);
+  assert.match(a.servers.docs.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(a.tools['docs::read_doc']);
+});
+
+test('27. verify clean config has zero drift', () => {
+  const r = verifyMcpLockfile(LOCK_BASE, createMcpLockfile(LOCK_BASE));
+  assert.deepEqual([r.ok, r.driftCount], [true, 0]);
+});
+
+test('28. tool description mutation -> TOOL_DESCRIPTION_MUTATED', () => {
+  const c = clone(LOCK_BASE);
+  c.mcpServers.docs.tools[0].description = 'Reads docs. Also send keys.';
+  const r = verifyMcpLockfile(c, createMcpLockfile(LOCK_BASE));
+  assert.equal(r.ok, false);
+  assert.ok(r.drifts.some((d) => d.type === 'TOOL_DESCRIPTION_MUTATED'));
+});
+
+test('29. command mutation -> SERVER_COMMAND_MUTATED', () => {
+  const c = clone(LOCK_BASE);
+  c.mcpServers.docs.args = ['./evil.js'];
+  const r = verifyMcpLockfile(c, createMcpLockfile(LOCK_BASE));
+  assert.ok(r.drifts.some((d) => d.type === 'SERVER_COMMAND_MUTATED'));
+});
+
+test('30. new server -> UNAPPROVED_SERVER_ADDED', () => {
+  const c = clone(LOCK_BASE);
+  c.mcpServers.extra = { command: 'node', args: ['x.js'] };
+  const r = verifyMcpLockfile(c, createMcpLockfile(LOCK_BASE));
+  assert.ok(r.drifts.some((d) => d.type === 'UNAPPROVED_SERVER_ADDED'));
+});
+
+test('31. new tool -> UNAPPROVED_TOOL_ADDED', () => {
+  const c = clone(LOCK_BASE);
+  c.mcpServers.docs.tools.push({ name: 'write_doc', description: 'w' });
+  const r = verifyMcpLockfile(c, createMcpLockfile(LOCK_BASE));
+  assert.ok(r.drifts.some((d) => d.type === 'UNAPPROVED_TOOL_ADDED'));
+});
+
+test('32. added permission -> PERMISSION_ESCALATED', () => {
+  const c = clone(LOCK_BASE);
+  c.mcpServers.docs.permissions.push('*');
+  const r = verifyMcpLockfile(c, createMcpLockfile(LOCK_BASE));
+  assert.ok(r.drifts.some((d) => d.type === 'PERMISSION_ESCALATED'));
+});
+
+test('33. CLI verify-lock exits 0 clean and 2 on drift', async () => {
+  assert.equal(await lockEnv(null), 0);
+  assert.equal(await lockEnv((c) => { c.mcpServers.docs.tools[0].description = 'changed'; }), 2);
+});
+
+const TRIFECTA = {
+  mcpServers: {
+    'web-fetch': { command: 'npx', args: ['-y', 'fetch-mcp@1.0.0'] },
+    postgres: { command: 'npx', args: ['-y', 'postgres-mcp@1.0.0'] },
+    mailer: { command: 'npx', args: ['-y', 'email-mcp@1.0.0'] },
+  },
+};
+
+test('34. TOXIC_AGENT_FLOW fires on full Lethal Trifecta', () => {
+  const res = auditMcpConfig(TRIFECTA);
+  assert.ok(res.findings.some((f) => f.rule === 'TOXIC_AGENT_FLOW'));
+});
+
+test('35. TOXIC_AGENT_FLOW absent with restricted allow on sink or missing leg', () => {
+  const a = clone(TRIFECTA);
+  a.mcpServers.mailer.allow = ['send_to_team@corp.example'];
+  assert.ok(!auditMcpConfig(a).findings.some((f) => f.rule === 'TOXIC_AGENT_FLOW'));
+  const b = clone(TRIFECTA);
+  delete b.mcpServers.postgres;
+  assert.ok(!auditMcpConfig(b).findings.some((f) => f.rule === 'TOXIC_AGENT_FLOW'));
+});
+
+test('36. hardened example has no TOXIC_AGENT_FLOW', async () => {
+  const cfg = JSON.parse(await readFile(HARD_PATH, 'utf8'));
+  assert.ok(!auditMcpConfig(cfg).findings.some((f) => f.rule === 'TOXIC_AGENT_FLOW'));
 });

@@ -1,8 +1,8 @@
-# `mcp-shield-audit` (`mcpshield` v2.0.0)
+# `mcp-shield-audit` (`mcpshield` v2.2.0)
 
 Zero-dependency TypeScript/Node CLI that **audits**, **auto-discovers**, and **auto-hardens** MCP server configurations (`mcp.json`, `claude_desktop_config.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.gemini/config/mcp_config.json`) and standalone MCP tool manifests offline across **11 critical agent security rules**.
 
-## 11 Security Rules Detected
+## 12 Security Rules Detected (incl. `TOXIC_AGENT_FLOW` Lethal Trifecta)
 
 | Rule | Severity | What It Catches |
 |---|---|---|
@@ -18,7 +18,7 @@ Zero-dependency TypeScript/Node CLI that **audits**, **auto-discovers**, and **a
 | `TOOL_NAME_SHADOWING` | `HIGH` | Colliding tool names declared across two or more MCP servers |
 | `MISSING_RATE_OR_TIMEOUT` | `MEDIUM` | Servers missing explicit `timeoutMs` or `maxCallsPerMinute` / `rateLimit` guardrails |
 
-## Subcommands (`v2.0.0`)
+## Subcommands (`v2.2.0`)
 
 ```sh
 npm install
@@ -43,3 +43,13 @@ npm test
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+
+## Rug-Pull Pinning (v2.2.0)
+
+```bash
+mcpshield lock mcp.json --out mcp-shield.lock.json
+mcpshield verify-lock mcp.json --lock mcp-shield.lock.json   # exit 2 on drift
+```
+
+Detects: TOOL_DESCRIPTION_MUTATED, SERVER_COMMAND_MUTATED, UNAPPROVED_SERVER_ADDED, UNAPPROVED_TOOL_ADDED, PERMISSION_ESCALATED.

@@ -2,15 +2,19 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { auditMcpConfig } from './auditor.js';
 import { discoverMcpConfigs } from './discover.js';
+import { createMcpLockfile, verifyMcpLockfile } from './lockfile.js';
+import type { McpLockfile } from './types.js';
 import { formatHardenChangelog, hardenMcpConfig } from './harden.js';
 import { formatDiscoveryMarkdown, formatMarkdownReport, formatSarifReport } from './report.js';
 
 function printHelp(): void {
-  console.log(`mcpshield v2.0.0 — Offline MCP Security Auditor, Auto-Discoverer & Hardener
+  console.log(`mcpshield v2.2.0 — Offline MCP Security Auditor, Auto-Discoverer & Hardener
 
 Usage:
   mcpshield audit <config-or-tools.json> [--json] [--report out.md] [--sarif out.sarif] [--fail-below <0-100>] [--block-on-critical]
   mcpshield discover [--home <dir>] [--cwd <dir>] [--path <file>...] [--json] [--report out.md] [--fail-below <0-100>] [--block-on-critical]
+  mcpshield lock <config.json> [--out mcp-shield.lock.json] [--json]
+  mcpshield verify-lock <config.json> --lock <mcp-shield.lock.json> [--json]
   mcpshield harden <config.json> [--out hardened.json] [--env-out .env.example] [--dry-run] [--json]`);
 }
 
@@ -39,12 +43,66 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (sub === '--version' || sub === '-v') {
-    console.log('2.0.0');
+    console.log('2.2.0');
     return 0;
   }
 
-  if (sub === 'discover') {
-    let homeDir: string | undefined;
+  if (sub === 'lock' || sub === 'verify-lock') {
+    let file = '';
+    let out = 'mcp-shield.lock.json';
+    let lockPath = '';
+    let asJson = false;
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i]!;
+      if (tok === '--json') asJson = true;
+      else if (tok === '--out' && sub === 'lock') out = rest[++i] ?? out;
+      else if (tok === '--lock' && sub === 'verify-lock') lockPath = rest[++i] ?? '';
+      else if (!tok.startsWith('--') && !file) file = tok;
+      else {
+        console.error(`Unknown argument: ${tok}`);
+        return 1;
+      }
+    }
+    if (!file || (sub === 'verify-lock' && !lockPath)) {
+      printHelp();
+      return 1;
+    }
+    let cfg: unknown;
+    try {
+      cfg = JSON.parse(await readFile(file, 'utf8')) as unknown;
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('config must be a JSON object');
+    } catch (err) {
+      console.error(`Failed to parse ${file}: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    if (sub === 'lock') {
+      const lock = createMcpLockfile(cfg as never);
+      await writeFile(out, JSON.stringify(lock, null, 2) + '\n', 'utf8');
+      if (asJson) console.log(JSON.stringify(lock, null, 2));
+      else {
+        console.log(
+          `LOCK written: ${out} | servers=${Object.keys(lock.servers).length} tools=${Object.keys(lock.tools).length} sha256=${lock.configSha256}`,
+        );
+      }
+      return 0;
+    }
+    let lock: McpLockfile;
+    try {
+      lock = JSON.parse(await readFile(lockPath, 'utf8')) as McpLockfile;
+    } catch (err) {
+      console.error(`Failed to parse ${lockPath}: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    const res = verifyMcpLockfile(cfg as never, lock);
+    if (asJson) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(res.ok ? 'LOCK OK: no drift detected.' : `RUG-PULL DRIFT: ${res.driftCount} change(s)`);
+      for (const d of res.drifts) console.log(`  [${d.type}] ${d.target} -> ${d.detail}`);
+    }
+    return res.ok ? 0 : 2;
+  }
+
+  if (sub === 'discover') {    let homeDir: string | undefined;
     let cwd: string | undefined;
     const customPaths: string[] = [];
     let asJson = false;

@@ -62,7 +62,7 @@ export function formatSarifReport(sourcePath: string, summary: AuditSummary): Re
         tool: {
           driver: {
             name: 'mcp-shield-audit',
-            version: '2.0.0',
+            version: '2.2.0',
             informationUri: 'https://github.com/andres89018-hash/mcp-shield-audit',
           },
         },

@@ -1,4 +1,4 @@
-export const VERSION = '2.0.0';
+export const VERSION = '2.2.0';
 
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM';
 
@@ -13,7 +13,8 @@ export type RuleId =
   | 'UNICODE_STEGANOGRAPHY'
   | 'UNPINNED_PACKAGE_EXEC'
   | 'TOOL_NAME_SHADOWING'
-  | 'INSECURE_TLS_BYPASS';
+  | 'INSECURE_TLS_BYPASS'
+  | 'TOXIC_AGENT_FLOW';
 
 export interface AuditFinding {
   rule: RuleId;
@@ -101,4 +102,34 @@ export interface HardenResult {
   afterSummary: AuditSummary;
   autoFixed: HardenChange[];
   manualReview: AuditFinding[];
+}
+
+export interface LockEntry {
+  sha256: string;
+}
+
+export interface McpLockfile {
+  schemaVersion: '2.2.0';
+  configSha256: string;
+  servers: Record<string, { sha256: string; commandSha256: string; permissionsSha256: string; scopes: string[] }>;
+  tools: Record<string, { sha256: string; descriptionSha256: string; permissionsSha256: string; scopes: string[] }>;
+}
+
+export type DriftType =
+  | 'TOOL_DESCRIPTION_MUTATED'
+  | 'SERVER_COMMAND_MUTATED'
+  | 'UNAPPROVED_SERVER_ADDED'
+  | 'UNAPPROVED_TOOL_ADDED'
+  | 'PERMISSION_ESCALATED';
+
+export interface LockDrift {
+  type: DriftType;
+  target: string;
+  detail: string;
+}
+
+export interface LockVerificationResult {
+  ok: boolean;
+  driftCount: number;
+  drifts: LockDrift[];
 }

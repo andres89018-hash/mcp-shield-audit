@@ -55,6 +55,10 @@ export const RULE_DESCRIPTIONS: Record<RuleId, { severity: Severity; shortDescri
     severity: 'HIGH',
     shortDescription: 'Duplicate or colliding tool names declared across two or more MCP servers.',
   },
+  TOXIC_AGENT_FLOW: {
+    severity: 'HIGH',
+    shortDescription: 'Lethal Trifecta: untrusted ingestion + sensitive data access + unrestricted exfiltration sink across servers/tools.',
+  },
   INSECURE_TLS_BYPASS: {
     severity: 'CRITICAL',
     shortDescription: 'TLS certificate verification disabled via env variables or --insecure / -k flags.',
@@ -690,6 +694,54 @@ function auditServer(name: string, srv: McpServerConfig, findings: AuditFinding[
   return toolsCount;
 }
 
+const LEG_INGEST_RE = /(?:web|browser|puppeteer|playwright|fetch|scrape|crawl|github[-_ ]?issues?|gmail|slack[-_ ]?read|read[-_ ]?slack|rss)/i;
+const LEG_DATA_RE = /(?:filesystem|\bfs\b|postgres|mysql|sqlite|supabase|secrets?|\benv\b|\bssh\b)/i;
+const LEG_SINK_RE = /(?:\bsend\b|\bpost\b|webhook|e-?mail|slack[-_ ]?post|post[-_ ]?slack|http[-_ ]?post|smtp)/i;
+
+function isRestrictedAllow(allow: unknown): boolean {
+  return Array.isArray(allow) && allow.length > 0 && !allow.some((a) => typeof a === 'string' && a.includes('*'));
+}
+
+function detectToxicFlow(entries: Array<[string, McpServerConfig]>, findings: AuditFinding[]): void {
+  const units: Array<{ id: string; legs: Set<number> }> = [];
+  for (const [rawName, srv] of entries) {
+    if (!srv || typeof srv !== 'object') continue;
+    const name = stripSteganography(rawName);
+    const restricted = isRestrictedAllow(srv.allow);
+    const classify = (text: string, sinkAllowed: boolean): Set<number> => {
+      const legs = new Set<number>();
+      if (LEG_INGEST_RE.test(text)) legs.add(1);
+      if (LEG_DATA_RE.test(text)) legs.add(2);
+      if (sinkAllowed && LEG_SINK_RE.test(text)) legs.add(3);
+      return legs;
+    };
+    const srvText = [name, srv.command ?? '', ...(Array.isArray(srv.args) ? srv.args : []), srv.url ?? ''].join(' ');
+    units.push({ id: `server:${name}`, legs: classify(srvText, !restricted) });
+    for (const t of srv.tools ?? []) {
+      const tn = typeof t === 'string' ? t : t && typeof t === 'object' ? t.name : '';
+      if (typeof tn !== 'string' || !tn) continue;
+      const tperms = typeof t === 'object' && t ? t.permissions : undefined;
+      const toolRestricted = restricted || isRestrictedAllow(tperms);
+      units.push({ id: `server:${name}.tool:${stripSteganography(tn)}`, legs: classify(tn.replace(/[_-]/g, ' '), !toolRestricted) });
+    }
+  }
+  const all = new Set<number>();
+  const contributors = new Set<string>();
+  for (const u of units) {
+    if (u.legs.size > 0) contributors.add(u.id);
+    for (const l of u.legs) all.add(l);
+  }
+  if (all.size === 3 && contributors.size >= 2) {
+    findings.push({
+      rule: 'TOXIC_AGENT_FLOW',
+      severity: 'HIGH',
+      target: 'config',
+      evidence: `Lethal Trifecta across ${contributors.size} components: ${[...contributors].join(', ')}`,
+      remediation: 'Split untrusted ingestion, sensitive data access and outbound sinks into separate agent sessions, or restrict the sink with an explicit allow list.',
+    });
+  }
+}
+
 export function auditMcpConfig(raw: unknown): AuditSummary {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('MCP config/manifest must be a JSON object.');
@@ -737,6 +789,8 @@ export function auditMcpConfig(raw: unknown): AuditSummary {
       });
     }
   }
+
+  detectToxicFlow(serverEntries as Array<[string, McpServerConfig]>, findings);
 
   if (Array.isArray(cfg.tools)) {
     for (const tool of cfg.tools) {
